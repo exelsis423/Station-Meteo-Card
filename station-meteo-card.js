@@ -1033,7 +1033,7 @@ class StationMeteoCard extends LitElement {
     .cell {
       text-align: center;
       border-radius: 12px;
-      border: 3px dashed rgba(0,0,0,0.2);
+      border: 1px dashed rgba(0,0,0,0.2);
     }
 
     .label {
@@ -1345,7 +1345,7 @@ class StationMeteoCard extends LitElement {
           <div class="header-row">
             <div class="vigilance-group">
               <div class="mini-icon" @click=${() => this.handleTapAction(c.vigilance_action)}>
-                <img src="/api/camera_proxy/camera.mf_alerte_today?token=${this.hass.states['camera.mf_alerte_today']?.attributes.access_token}" style="width: 64px !important; height: 64px !important; border-radius: 50%;">
+                <img src="/api/camera_proxy/image.meteo_vigilance_meteo_france_carte_aujourd_hui?token=${this.hass.states['camera.mf_alerte_today']?.attributes.access_token}" style="width: 64px !important; height: 64px !important; border-radius: 50%;">
               </div>
               <div class="vigilance-dot" style="background-color: ${this.getVigilanceColor(c.vigilance)};"></div>
             </div>
