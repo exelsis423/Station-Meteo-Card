@@ -1246,6 +1246,17 @@ class StationMeteoCard extends LitElement {
     return '#bdc3c7';
   }
 
+  // Image de vigilance : entité "image." (intégration Météo-France)
+  // entity_picture contient déjà l'URL /api/image_proxy/... avec le bon token
+  getVigilanceImage() {
+    const id = this.config.vigilance_image || 'image.meteo_vigilance_meteo_france_carte_aujourd_hui';
+    const st = this.hass.states[id];
+    if (!st) return '';
+    if (st.attributes.entity_picture) return st.attributes.entity_picture;
+    const tok = st.attributes.access_token;
+    return `/api/image_proxy/${id}${tok ? `?token=${tok}` : ''}`;
+  }
+
   getNextRainText(entityId) {
     const entity = this.hass.states[entityId];
     if (!entity || !entity.attributes || !entity.attributes["1_hour_forecast"]) {
@@ -1345,7 +1356,7 @@ class StationMeteoCard extends LitElement {
           <div class="header-row">
             <div class="vigilance-group">
               <div class="mini-icon" @click=${() => this.handleTapAction(c.vigilance_action)}>
-                <img src="/api/camera_proxy/image.meteo_vigilance_meteo_france_carte_aujourd_hui?token=${this.hass.states['camera.mf_alerte_today']?.attributes.access_token}" style="width: 64px !important; height: 64px !important; border-radius: 50%;">
+                <img src="${this.getVigilanceImage()}" style="width: 64px !important; height: 64px !important; border-radius: 50%;">
               </div>
               <div class="vigilance-dot" style="background-color: ${this.getVigilanceColor(c.vigilance)};"></div>
             </div>
