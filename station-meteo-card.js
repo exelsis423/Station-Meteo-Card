@@ -94,9 +94,9 @@ void main() {
   vec2 sp = uSun;
   float sd = length(p - sp);
   float sDisk = smoothstep(0.045, 0.032, sd);
-  col = mix(col, vec3(1.0, 0.80, 0.30), clamp(uSunVis * 0.45 * exp(-sd * 3.5), 0.0, 1.0));  // voile chaud large
-  col = mix(col, vec3(1.0, 0.88, 0.45), clamp(uSunVis * 0.80 * exp(-sd * 14.0), 0.0, 1.0)); // halo proche
-  col = mix(col, vec3(1.0, 0.93, 0.62), sDisk * uSunVis);                                   // disque jaune clair
+  col = mix(col, vec3(1.0, 0.72, 0.12), clamp(uSunVis * 0.30 * exp(-sd * 5.5), 0.0, 1.0));  // voile chaud, limité autour du soleil
+  col = mix(col, vec3(1.0, 0.80, 0.15), clamp(uSunVis * 0.90 * exp(-sd * 15.0), 0.0, 1.0)); // halo jaune-orangé
+  col = mix(col, vec3(1.0, 0.87, 0.25), sDisk * uSunVis);                                   // disque jaune franc
 
   float t = uTime;
   vec2 cp = p * vec2(1.3, 2.1);
@@ -137,7 +137,7 @@ void main() {
 /* d = jour, n = nuit */
 const GLP = {
   clear: {
-    d: { top: [0.16, 0.42, 0.84], bot: [0.74, 0.84, 0.92], lit: [1, 1, 1], sh: [0.62, 0.68, 0.78], cover: 0.22, dark: 0 },
+    d: { top: [0.16, 0.42, 0.84], bot: [0.6, 0.79, 0.95], lit: [1, 1, 1], sh: [0.62, 0.68, 0.78], cover: 0.22, dark: 0 },
     n: { top: [0.015, 0.025, 0.07], bot: [0.07, 0.1, 0.2], lit: [0.2, 0.23, 0.3], sh: [0.05, 0.06, 0.09], cover: 0.1, dark: 0.2 },
   },
   partly: {
