@@ -1,9 +1,11 @@
 import { LitElement, html, css } from "https://unpkg.com/lit?module";
 
 /* ================================================================== */
-/* Moteur de fond animé (adapté de meteo-anime-card)                   */
+/* Cartes météo : station-meteo-card + bandeau-card dans un seul fichier. */
+/*   type: custom:station-meteo-card                                    */
+/*   type: custom:bandeau-card                                          */
+/* Les deux partagent le même moteur de fond animé et la même logique.  */
 /* ================================================================== */
-
 
 const QUALITY = { high: 0.6, medium: 0.4, low: 0.28 };
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -785,11 +787,12 @@ class WeatherFx {
   }
 }
 
+
 /* ================================================================== */
-/* Carte station météo                                                 */
+/* Base commune aux deux cartes                                        */
 /* ================================================================== */
 
-class StationMeteoCard extends LitElement {
+class MeteoBase extends LitElement {
 
   static properties = {
     hass: {},
@@ -798,14 +801,230 @@ class StationMeteoCard extends LitElement {
     historyData: {}
   };
 
+  // valeurs par défaut, surchargées par chaque carte
+  static defaults = { fps: 30, quality: 'medium' };
+
   setConfig(config) {
     this.config = config;
     this._sceneKey = null;
     if (this._fx) {
-      this._fx.fps = config.fps || 30;
+      this._fx.fps = config.fps || this.constructor.defaults.fps;
       this._toggleFx();
     }
   }
+
+  /* ---------- Fond animé ---------- */
+
+  get _animEnabled() {
+    return this.config && this.config.animated_background !== false;
+  }
+
+  // condition météo, jour/nuit (progressif), vent, phase de lune
+  _ctx() {
+    const c = this.config || {};
+    const hass = this.hass;
+    const cond = hass?.states?.[c.weather]?.state || 'cloudy';
+    const sunState = hass?.states?.[c.sun_entity || 'sun.sun'];
+    const tw = isNum(c.twilight) && c.twilight > 0 ? c.twilight : 5; // degrés de part et d'autre de l'horizon
+    const elev = parseFloat(sunState?.attributes?.elevation);
+    let nf;
+    if (typeof c.force_night === 'boolean') nf = c.force_night ? 1 : 0;
+    else if (cond === 'clear-night') nf = 1;
+    else if (!Number.isNaN(elev)) nf = clamp(0.5 - elev / (2 * tw), 0, 1);
+    else if (sunState) nf = sunState.state === 'below_horizon' ? 1 : 0;
+    else {
+      const h = new Date().getHours();
+      nf = h < 7 || h >= 19 ? 1 : 0;
+    }
+    nf = nf * nf * (3 - 2 * nf); // adoucit début et fin
+    const wind = c.wind ? parseFloat(hass?.states?.[c.wind]?.state) : NaN;
+    return { cond: c.force_condition || cond, night: nf > 0.5, nf, wind: Number.isNaN(wind) ? 0 : wind, sun: sunState?.attributes, moonPhase: this._moonPhase() };
+  }
+
+  // phase lunaire : 0 = nouvelle lune, 0.25 = premier quartier, 0.5 = pleine lune, 0.75 = dernier quartier
+  _moonPhase() {
+    const c = this.config || {};
+    const st = c.moon ? this.hass?.states?.[c.moon]?.state : null;
+    const map = { new_moon: 0, waxing_crescent: 0.125, first_quarter: 0.25, waxing_gibbous: 0.375, full_moon: 0.5, waning_gibbous: 0.625, last_quarter: 0.75, waning_crescent: 0.875 };
+    if (st in map) return map[st];
+    const days = Date.now() / 86400000 + 2440587.5 - 2451550.1; // jours depuis la nouvelle lune du 6 janvier 2000
+    return (((days / 29.530588853) % 1) + 1) % 1;
+  }
+
+  _isDark() {
+    if (!this._animEnabled || !this.hass) return false;
+    const { cond, night } = this._ctx();
+    if (night) return true;
+    return ['rainy', 'pouring', 'lightning', 'lightning-rainy', 'hail', 'snowy-rainy'].includes(cond);
+  }
+
+  firstUpdated() {
+    this._initFx();
+  }
+
+  _initFx() {
+    const root = this.renderRoot;
+    const canvas = root.querySelector('canvas.fx');
+    const gl = root.querySelector('canvas.glsky');
+    const flash = root.querySelector('.flash');
+    const bg = root.querySelector('.bg');
+    if (!canvas || !gl || !flash || !bg) return;
+    const d = this.constructor.defaults;
+    const q = this.config?.quality || d.quality;
+    this._fx = new WeatherFx(canvas, gl, flash, {
+      fps: this.config?.fps || d.fps,
+      scale: QUALITY[q] || QUALITY[d.quality],
+      webgl: q !== 'css',
+    });
+    gl.style.display = this._fx.sky ? 'block' : 'none';
+    this._fx.onSkyLost = () => {
+      gl.style.display = 'none';
+      this._sceneKey = null;
+      this._applyFx();
+    };
+    this._ro = new ResizeObserver((entries) => {
+      const r = entries[0].contentRect;
+      this._fx.resize(r.width, r.height);
+    });
+    this._ro.observe(bg);
+    this._toggleFx();
+    this._applyFx();
+  }
+
+  updated(changed) {
+    if (changed.has('hass') || changed.has('config')) this._applyFx();
+  }
+
+  _toggleFx() {
+    if (!this._fx) return;
+    const bg = this.renderRoot.querySelector('.bg');
+    if (bg) bg.style.display = this._animEnabled ? 'block' : 'none';
+    if (this._animEnabled && this.isConnected) this._fx.start();
+    else this._fx.stop();
+  }
+
+  _applyFx() {
+    if (!this._fx || !this._animEnabled || !this.hass) return;
+    const { cond, night, nf, wind, sun, moonPhase } = this._ctx();
+    const key = `${cond}|${night}|${Math.round(wind / 15)}`;
+    const first = this._sceneKey === null || this._sceneKey === undefined;
+    if (key !== this._sceneKey) {
+      this._sceneKey = key;
+      this._fx.setScene(buildScene(cond, night, wind));
+    }
+    if (this._fx.sky) this._fx.setSky(skyParams(cond, nf, wind, sun, moonPhase), first);
+  }
+
+  connectedCallback() {
+    super.connectedCallback();
+    if (this._fx) this._toggleFx();
+  }
+
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    if (this._fx) this._fx.stop();
+  }
+
+  /* ---------- Fonctions communes ---------- */
+
+  getState(e) {
+    const state = this.hass.states[e]?.state;
+
+    if (
+      state === undefined ||
+      state === null ||
+      state === "unknown" ||
+      state === "unavailable"
+    ) {
+      return "888";
+    }
+
+    return state;
+  }
+
+  getTempClass(temp) {
+    const t = parseFloat(temp);
+    if (t <= 10) return "temp-cold";
+    if (t <= 23) return "temp-good";
+    if (t <= 28) return "temp-warm";
+    return "temp-hot";
+  }
+
+  getTempFont(temp) {
+    const t = parseFloat(temp);
+    if (isNaN(t)) return "88.8°";
+
+    if (t < 0) {
+      return Math.abs(t) < 10 ? "-8.8°" : "-88.8°";
+    }
+    return t < 10 ? "8.8°" : "88.8°";
+  }
+
+  getWeatherIcon(state) {
+    const map = {
+      clear: "1",
+      "clear-night": "1",
+      cloudy: "2",
+      fog: "☁",
+      hail: "4",
+      lightning: "8",
+      "lightning-rainy": "6",
+      partlycloudy: "9",
+      pouring: "4",
+      rainy: "3",
+      snowy: "5",
+      "snowy-rainy": "5",
+      sunny: "1",
+      windy: "B",
+      "windy-variant": "B",
+      exceptional: "C",
+
+    };
+    return map[state] || "C";
+  }
+
+  handleTapAction(actionConfig) {
+    if (!actionConfig) return;
+
+    const action = typeof actionConfig === 'string' ? { action: "more-info", entity: actionConfig } : actionConfig;
+
+    switch (action.action) {
+      case "more-info":
+        const entityId = action.entity || action.entity_id;
+        if (!entityId) return;
+
+        this.dispatchEvent(new CustomEvent("hass-more-info", {
+          detail: { entityId: entityId },
+          bubbles: true,
+          composed: true
+        }));
+        break;
+
+      case "navigate":
+        if (action.navigation_path) {
+          window.history.pushState(null, "", action.navigation_path);
+          window.dispatchEvent(new Event("location-changed"));
+        }
+        break;
+
+      case "call-service":
+      case "perform-action":
+        const serviceName = action.service || action.action;
+        if (!serviceName) return;
+        const [domain, service] = serviceName.split(".");
+        this.hass.callService(domain, service, action.service_data || action.data || {});
+        break;
+    }
+  }
+}
+
+/* ================================================================== */
+/* Carte station météo : type: custom:station-meteo-card               */
+/* ================================================================== */
+
+class StationMeteoCard extends MeteoBase {
+
+  static defaults = { fps: 30, quality: 'medium' };
 
   static styles = css`
     ha-card {
@@ -1105,171 +1324,6 @@ class StationMeteoCard extends LitElement {
 
   `;
 
-  /* ---------- Fond animé ---------- */
-
-  get _animEnabled() {
-    return this.config && this.config.animated_background !== false;
-  }
-
-  // condition météo, jour/nuit, vent (à partir de l'entité weather et de sun.sun)
-  _ctx() {
-    const c = this.config || {};
-    const hass = this.hass;
-    const cond = hass?.states?.[c.weather]?.state || 'cloudy';
-    const sunState = hass?.states?.[c.sun_entity || 'sun.sun'];
-    const tw = isNum(c.twilight) && c.twilight > 0 ? c.twilight : 5; // degrés de part et d'autre de l'horizon
-    const elev = parseFloat(sunState?.attributes?.elevation);
-    let nf;
-    if (typeof c.force_night === 'boolean') nf = c.force_night ? 1 : 0;
-    else if (cond === 'clear-night') nf = 1;
-    else if (!Number.isNaN(elev)) nf = clamp(0.5 - elev / (2 * tw), 0, 1);
-    else if (sunState) nf = sunState.state === 'below_horizon' ? 1 : 0;
-    else {
-      const h = new Date().getHours();
-      nf = h < 7 || h >= 19 ? 1 : 0;
-    }
-    nf = nf * nf * (3 - 2 * nf); // adoucit début et fin
-    const wind = parseFloat(hass?.states?.[c.wind]?.state);
-    return { cond: c.force_condition || cond, night: nf > 0.5, nf, wind: isNum(wind) ? wind : 0, sun: sunState?.attributes, moonPhase: this._moonPhase() };
-  }
-
-  // phase lunaire : 0 = nouvelle lune, 0.25 = premier quartier, 0.5 = pleine lune, 0.75 = dernier quartier
-  _moonPhase() {
-    const c = this.config || {};
-    const st = c.moon ? this.hass?.states?.[c.moon]?.state : null;
-    const map = { new_moon: 0, waxing_crescent: 0.125, first_quarter: 0.25, waxing_gibbous: 0.375, full_moon: 0.5, waning_gibbous: 0.625, last_quarter: 0.75, waning_crescent: 0.875 };
-    if (st in map) return map[st];
-    const days = Date.now() / 86400000 + 2440587.5 - 2451550.1; // jours depuis la nouvelle lune du 6 janvier 2000
-    return (((days / 29.530588853) % 1) + 1) % 1;
-  }
-
-  _isDark() {
-    if (!this._animEnabled || !this.hass) return false;
-    const { cond, night } = this._ctx();
-    if (night) return true;
-    return ['rainy', 'pouring', 'lightning', 'lightning-rainy', 'hail', 'snowy-rainy'].includes(cond);
-  }
-
-  firstUpdated() {
-    const root = this.renderRoot;
-    const canvas = root.querySelector('canvas.fx');
-    const gl = root.querySelector('canvas.glsky');
-    const flash = root.querySelector('.flash');
-    const bg = root.querySelector('.bg');
-    if (!canvas || !gl || !flash || !bg) return;
-    const q = this.config?.quality;
-    this._fx = new WeatherFx(canvas, gl, flash, {
-      fps: this.config?.fps || 30,
-      scale: QUALITY[q] || QUALITY.medium,
-      webgl: q !== 'css',
-    });
-    gl.style.display = this._fx.sky ? 'block' : 'none';
-    this._fx.onSkyLost = () => {
-      gl.style.display = 'none';
-      this._sceneKey = null;
-      this._applyFx();
-    };
-    this._ro = new ResizeObserver((entries) => {
-      const r = entries[0].contentRect;
-      this._fx.resize(r.width, r.height);
-    });
-    this._ro.observe(bg);
-    this._toggleFx();
-    this._applyFx();
-  }
-
-  updated(changed) {
-    if (changed.has('hass') || changed.has('config')) this._applyFx();
-  }
-
-  _toggleFx() {
-    if (!this._fx) return;
-    const bg = this.renderRoot.querySelector('.bg');
-    if (bg) bg.style.display = this._animEnabled ? 'block' : 'none';
-    if (this._animEnabled && this.isConnected) this._fx.start();
-    else this._fx.stop();
-  }
-
-  _applyFx() {
-    if (!this._fx || !this._animEnabled || !this.hass) return;
-    const { cond, night, nf, wind, sun, moonPhase } = this._ctx();
-    const key = `${cond}|${night}|${Math.round(wind / 15)}`;
-    const first = this._sceneKey === null || this._sceneKey === undefined;
-    if (key !== this._sceneKey) {
-      this._sceneKey = key;
-      this._fx.setScene(buildScene(cond, night, wind));
-    }
-    if (this._fx.sky) this._fx.setSky(skyParams(cond, nf, wind, sun, moonPhase), first);
-  }
-
-  connectedCallback() {
-    super.connectedCallback();
-    if (this._fx) this._toggleFx();
-  }
-
-  disconnectedCallback() {
-    super.disconnectedCallback();
-    if (this._fx) this._fx.stop();
-  }
-
-  /* ---------- Fonctions d'origine ---------- */
-
-  getState(e) {
-    const state = this.hass.states[e]?.state;
-
-    if (
-      state === undefined ||
-      state === null ||
-      state === "unknown" ||
-      state === "unavailable"
-    ) {
-      return "888";
-    }
-
-    return state;
-  }
-
-  getTempClass(temp) {
-    const t = parseFloat(temp);
-    if (t <= 10) return "temp-cold";
-    if (t <= 23) return "temp-good";
-    if (t <= 28) return "temp-warm";
-    return "temp-hot";
-  }
-
-  getTempFont(temp) {
-    const t = parseFloat(temp);
-    if (isNaN(t)) return "88.8°";
-
-    if (t < 0) {
-      return Math.abs(t) < 10 ? "-8.8°" : "-88.8°";
-    }
-    return t < 10 ? "8.8°" : "88.8°";
-  }
-
-  getWeatherIcon(state) {
-    const map = {
-      clear: "1",
-      "clear-night": "1",
-      cloudy: "2",
-      fog: "☁",
-      hail: "4",
-      lightning: "8",
-      "lightning-rainy": "6",
-      partlycloudy: "9",
-      pouring: "4",
-      rainy: "3",
-      snowy: "5",
-      "snowy-rainy": "5",
-      sunny: "1",
-      windy: "B",
-      "windy-variant": "B",
-      exceptional: "C",
-
-    };
-    return map[state] || "C";
-  }
-
   getVigilanceColor(entityId) {
     const state = this.hass.states[entityId]?.state;
     if (!state) return '#bdc3c7';
@@ -1470,41 +1524,314 @@ class StationMeteoCard extends LitElement {
       </ha-card>
     `;
   }
-
-  handleTapAction(actionConfig) {
-    if (!actionConfig) return;
-
-    const action = typeof actionConfig === 'string' ? { action: "more-info", entity: actionConfig } : actionConfig;
-
-    switch (action.action) {
-      case "more-info":
-        const entityId = action.entity || action.entity_id;
-        if (!entityId) return;
-
-        this.dispatchEvent(new CustomEvent("hass-more-info", {
-          detail: { entityId: entityId },
-          bubbles: true,
-          composed: true
-        }));
-        break;
-
-      case "navigate":
-        if (action.navigation_path) {
-          window.history.pushState(null, "", action.navigation_path);
-          window.dispatchEvent(new Event("location-changed"));
-        }
-        break;
-
-      case "call-service":
-      case "perform-action":
-        const serviceName = action.service || action.action;
-        if (!serviceName) return;
-        const [domain, service] = serviceName.split(".");
-        this.hass.callService(domain, service, action.service_data || action.data || {});
-        break;
-    }
-  }
-
 }
 
-customElements.define('station-meteo-card', StationMeteoCard);
+/* ================================================================== */
+/* Carte bandeau : type: custom:bandeau-card                           */
+/* ================================================================== */
+
+class BandeauCard extends MeteoBase {
+
+  static defaults = { fps: 20, quality: 'low' };
+
+  static styles = css`
+
+    ha-card {
+      border-radius: 20px;
+      overflow: hidden;
+      border: none;
+
+    }
+
+
+    .screen {
+      position: relative;
+      max-width: 500px;
+      margin: 0 auto;
+      padding: 5px;
+      border-radius: 20px;
+      overflow: hidden;
+      background: linear-gradient(#a8c8e8 0%, #dfeaf5 55%, #7fb3d5 100%);
+      box-shadow: 2px 2px 4px 0px rgba(0,0,0,0.5) !important;
+      border: 1px rgba(0,0,0,0.4) outset;
+    }
+
+    /* ===== FOND ANIMÉ ===== */
+    .bg {
+      position: absolute;
+      inset: 0;
+      z-index: 0;
+      overflow: hidden;
+      pointer-events: none;
+      border-radius: inherit;
+    }
+    .bg canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+    }
+    .bg canvas.glsky { display: none; }
+    .flash {
+      position: absolute;
+      inset: 0;
+      background: rgb(225,232,255);
+      opacity: 0;
+      mix-blend-mode: screen;
+    }
+    .content {
+      position: relative;
+      z-index: 1;
+    }
+
+    /* ===== TEMP STYLE ===== */
+    :host {
+      --temp-color: #111;
+
+    }
+
+    .temp-cold { --temp-color: #00BFFF; }
+    .temp-good { --temp-color: #008000; }
+    .temp-warm { --temp-color: #FF8C00; }
+    .temp-hot  { --temp-color: #FF0000; }
+
+    /* ===== MODE SOMBRE (nuit, pluie, orage) ===== */
+    .screen.dark .temp-cold { --temp-color: #5fd6ff; }
+    .screen.dark .temp-good { --temp-color: #6ee26e; }
+    .screen.dark .temp-warm { --temp-color: #ffb347; }
+    .screen.dark .temp-hot  { --temp-color: #ff6b6b; }
+    .screen.dark { color: #fff; }
+    .screen.dark .title,
+    .screen.dark .infos,
+    .screen.dark .icon { color: #fff; opacity: 1; }
+    .screen.dark .tempbox { color: #111; }
+    .screen.dark .big::before { color: rgba(255,255,255,0.05); }
+
+
+    /* transitions douces jour / nuit */
+    .screen, .screen .title, .screen .infos, .screen .icon {
+      transition: color 3s;
+    }
+
+    .big {
+      display: grid;
+      place-items: center;
+
+      font-family: 'DSEG7', monospace;
+      font-size: 50px;
+      cursor: pointer;
+
+      color: var(--temp-color);
+    }
+
+    /* couche fond */
+    .big::before {
+      content: attr(data-bg);
+      grid-area: 1 / 1;
+      color: rgba(0,0,0,0.03);
+    }
+
+    /* couche valeur */
+    .big span {
+      grid-area: 1 / 1;
+    }
+
+    /* ===== ROWS ===== */
+    .row {
+      display: grid;
+      padding: 0px 5px;
+      gap: 10px;
+    }
+
+
+    .title {
+      font-family: 'DSEG14_B_I', monospace;
+      font-size: 23px;
+      opacity: 0.9;
+      text-align: center;
+    }
+
+    /* ===== ICON ===== */
+    .row.title {
+      position: relative;
+      grid-template-columns: 1fr;
+    }
+
+    /* ===== ICON ===== */
+    .row.top {
+      position: relative;
+      grid-template-columns: 1fr 1fr 1fr;
+      align-items: center;
+    }
+
+    .icon {
+      font-family: 'DSEGWeather', monospace !important;
+      position: relative;
+      text-align: center;
+      font-size: 70px;
+      line-height: 1;
+    }
+
+    /* ===== MIN MAX ===== */
+    .tempbox {
+      display: grid;
+      text-align: center;
+      align-items: center;
+      align-self: center;
+      font-family: 'DSEG7', monospace;
+      font-size: 11px;
+      background: linear-gradient(.25turn, rgba(0,0,255,0.55) 0%, rgba(255,255,255,1) 50%, rgba(255,0,0,0.55) 100%);
+      border-radius: 12px;
+      padding: 8px;
+      border: 1px dashed black;
+      grid-template-columns: 1fr 1fr 1fr;
+    }
+
+    .cursor {
+      position: absolute;
+      top: -3px;
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: white;
+      border: 2px solid black;
+      transform: translateX(-50%);
+    }
+
+    .row.infos {
+      position: relative;
+      grid-template-columns: 1fr 1fr 1fr;
+      align-items: center;
+    }
+
+    .infos {
+      font-family: 'DSEG14_B_I', monospace;
+      font-size: 14px;
+      opacity: 0.7;
+      text-align: center;
+    }
+
+    .icon-small {
+      text-align: center;
+      line-height: 1;
+    }
+
+    .icon-small ha-icon {
+      --mdc-icon-size: 34px;
+      color: gold;
+    }
+  `;
+
+  getMoonIcon(state) {
+    const map = {
+      "new_moon": "mdi:moon-new",
+      "waxing_crescent": "mdi:moon-waxing-crescent",
+      "first_quarter": "mdi:moon-first-quarter",
+      "waxing_gibbous": "mdi:moon-waxing-gibbous",
+      "full_moon": "mdi:moon-full",
+      "waning_gibbous": "mdi:moon-waning-gibbous",
+      "last_quarter": "mdi:moon-last-quarter",
+      "waning_crescent": "mdi:moon-waning-crescent"
+    };
+    return map[state] || "mdi:moon";
+  }
+
+
+
+  render() {
+
+    const c = this.config;
+    const temp = this.getState(c.temperature);
+    const min = parseFloat(this.getState(c.temp_min));
+    const max = parseFloat(this.getState(c.temp_max));
+
+    const dark = this._isDark();
+
+    return html`
+      <ha-card>
+        <div class="screen ${dark ? 'dark' : ''}">
+
+          <!-- FOND ANIMÉ -->
+          <div class="bg">
+            <canvas class="glsky"></canvas>
+            <canvas class="fx"></canvas>
+            <div class="flash"></div>
+          </div>
+
+          <div class="content">
+
+          <!-- LIGNE TITLE -->
+          <div class="row title">
+
+            <!-- TITLE -->
+            <div class="title">
+              <div>
+                ${c.title}
+              </div>
+            </div>
+          </div>
+
+          <!-- LIGNE INFOS -->
+          <div class="row infos">
+
+            <!-- DATE -->
+            <div class="infos">
+              <div>
+                ${this.getState(c.date)}
+              </div>
+            </div>
+
+            <!-- LUNE -->
+            <div class="icon-small">
+              <ha-icon icon="${this.getMoonIcon(this.hass.states[c.moon]?.state)}"></ha-icon>
+            </div>
+
+            <!-- EPHEMERIDE -->
+            <div class="infos">
+              <div>
+                ${this.getState(c.saint)}
+              </div>
+            </div>
+
+          </div>
+
+
+
+          <!-- LIGNE TEMP & ICON -->
+          <div class="row top">
+
+            <!-- TEMP -->
+            <div class="big ${this.getTempClass(temp)}"
+                 data-bg="${this.getTempFont(temp)}"
+                 style="cursor:pointer"
+                 @click=${() => this.handleTapAction(c.temperature_action || { action: "more-info", entity: c.temperature })}>
+
+              <span>${temp}°</span>
+            </div>
+
+            <!-- ICON -->
+            <div class="icon"
+                style="cursor:pointer"
+                @click=${() => this.handleTapAction(c.weather_action || { action: "more-info", entity: c.weather })}>
+              ${this.getWeatherIcon(this.hass.states[c.weather]?.state)}
+            </div>
+
+            <!-- MIN/MAX -->
+            <div class="tempbox">
+              <div>${min}°</div>
+              <div>/</div>
+              <div>${max}°</div>
+            </div>
+
+          </div>
+
+          </div>
+
+        </div>
+      </ha-card>
+    `;
+  }
+}
+
+if (!customElements.get('station-meteo-card')) customElements.define('station-meteo-card', StationMeteoCard);
+if (!customElements.get('bandeau-card')) customElements.define('bandeau-card', BandeauCard);
