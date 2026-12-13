@@ -35,6 +35,7 @@ uniform float uMoonVis;
 uniform float uStars;
 uniform vec2 uSun;
 uniform vec2 uMoon;
+uniform vec2 uMoonL;
 uniform float uFlash;
 uniform vec2 uFlashPos;
 
@@ -84,11 +85,16 @@ void main() {
 
   vec2 mp = uMoon;
   float md = length(p - mp);
+  float illum = 0.5 * (1.0 + uMoonL.y); // fraction éclairée : 0 nouvelle lune, 1 pleine lune
   if (uMoonVis > 0.01) {
-    col += uMoonVis * vec3(0.55, 0.62, 0.8) * 0.22 * exp(-md * 7.0);
+    col += uMoonVis * vec3(0.55, 0.62, 0.8) * 0.22 * (0.15 + 0.85 * illum) * exp(-md * 7.0);
     float disk = smoothstep(0.042, 0.037, md);
+    vec2 q = (p - mp) / 0.042;
+    float zz = sqrt(max(0.0, 1.0 - dot(q, q)));
+    float lit = smoothstep(-0.03, 0.05, dot(vec3(q, zz), vec3(uMoonL.x, 0.0, uMoonL.y)));
     float tex = 0.8 + 0.2 * fbm((p - mp) * 30.0 + 3.0);
-    col = mix(col, vec3(0.96, 0.94, 0.86) * tex, disk * uMoonVis);
+    vec3 moonC = mix(col * 0.6 + vec3(0.02, 0.025, 0.04), vec3(0.96, 0.94, 0.86) * tex, lit); // face sombre = ciel assombri
+    col = mix(col, moonC, disk * uMoonVis);
   }
 
   vec2 sp = uSun;
@@ -118,7 +124,7 @@ void main() {
   col = mix(col, mix(farC, col, 0.2), dFar * 0.85);
   vec3 nearC = mix(uLit, uShadow, sh) * (0.8 + 0.4 * nNear);
   nearC += uSunVis * vec3(1.0, 0.88, 0.65) * 0.5 * exp(-sd * 4.0) * (1.0 - dLight);
-  nearC += uMoonVis * vec3(0.6, 0.68, 0.85) * 0.25 * exp(-md * 5.0) * (1.0 - dLight);
+  nearC += uMoonVis * vec3(0.6, 0.68, 0.85) * 0.25 * (0.15 + 0.85 * illum) * exp(-md * 5.0) * (1.0 - dLight);
   col = mix(col, nearC, dNear);
 
   vec2 fp = uFlashPos;
@@ -229,7 +235,7 @@ class SkyGL {
     gl.enableVertexAttribArray(loc);
     gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
     this.u = {};
-    ['uRes', 'uUnit', 'uTime', 'uDrift', 'uSkyTop', 'uSkyBot', 'uLit', 'uShadow', 'uFogCol', 'uCover', 'uDark', 'uFog', 'uSunVis', 'uMoonVis', 'uStars', 'uSun', 'uMoon', 'uFlash', 'uFlashPos'].forEach(
+    ['uRes', 'uUnit', 'uTime', 'uDrift', 'uSkyTop', 'uSkyBot', 'uLit', 'uShadow', 'uFogCol', 'uCover', 'uDark', 'uFog', 'uSunVis', 'uMoonVis', 'uStars', 'uSun', 'uMoon', 'uMoonL', 'uFlash', 'uFlashPos'].forEach(
       (n) => (this.u[n] = gl.getUniformLocation(pr, n)),
     );
     if (this.w) this.resize(this.w, this.h, this.scale);
@@ -283,6 +289,7 @@ class SkyGL {
     gl.uniform1f(u.uStars, c.stars);
     gl.uniform2fv(u.uSun, toP(c.sun[0], 55 + (1 - c.sun[1]) * 175));
     gl.uniform2fv(u.uMoon, toP(c.moon[0], 85));
+    gl.uniform2fv(u.uMoonL, c.moonL);
     gl.uniform1f(u.uFlash, this.flash);
     gl.uniform2fv(u.uFlashPos, toP(this.flashPos[0], this.flashPos[1]));
     gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -325,7 +332,8 @@ function buildScene(cond, night, windKmh) {
 }
 
 /* nf : 0 = plein jour, 1 = pleine nuit (valeurs intermédiaires pendant le crépuscule) */
-function skyParams(cond, nf, windKmh, sun) {
+function skyParams(cond, nf, windKmh, sun, moonPhase) {
+  const ma = 2 * Math.PI * (isNum(moonPhase) ? moonPhase : 0.5);
   const night = nf > 0.5;
   const s = buildScene(cond, night, windKmh);
   const P = GLP[s.sky];
@@ -358,6 +366,7 @@ function skyParams(cond, nf, windKmh, sun) {
     stars: nf * (s.sky === 'clear' ? 1 : s.sky === 'partly' ? 0.8 : s.sky === 'cloudy' ? 0.3 : 0),
     sun: [clamp((az - 90) / 180, 0.08, 0.92), clamp(elev / 50, 0, 1)],
     moon: [0.78, 0],
+    moonL: [Math.sin(ma), -Math.cos(ma)],
     wind,
   };
 }
@@ -1121,7 +1130,17 @@ class StationMeteoCard extends LitElement {
     }
     nf = nf * nf * (3 - 2 * nf); // adoucit début et fin
     const wind = parseFloat(hass?.states?.[c.wind]?.state);
-    return { cond: c.force_condition || cond, night: nf > 0.5, nf, wind: isNum(wind) ? wind : 0, sun: sunState?.attributes };
+    return { cond: c.force_condition || cond, night: nf > 0.5, nf, wind: isNum(wind) ? wind : 0, sun: sunState?.attributes, moonPhase: this._moonPhase() };
+  }
+
+  // phase lunaire : 0 = nouvelle lune, 0.25 = premier quartier, 0.5 = pleine lune, 0.75 = dernier quartier
+  _moonPhase() {
+    const c = this.config || {};
+    const st = c.moon ? this.hass?.states?.[c.moon]?.state : null;
+    const map = { new_moon: 0, waxing_crescent: 0.125, first_quarter: 0.25, waxing_gibbous: 0.375, full_moon: 0.5, waning_gibbous: 0.625, last_quarter: 0.75, waning_crescent: 0.875 };
+    if (st in map) return map[st];
+    const days = Date.now() / 86400000 + 2440587.5 - 2451550.1; // jours depuis la nouvelle lune du 6 janvier 2000
+    return (((days / 29.530588853) % 1) + 1) % 1;
   }
 
   _isDark() {
@@ -1173,14 +1192,14 @@ class StationMeteoCard extends LitElement {
 
   _applyFx() {
     if (!this._fx || !this._animEnabled || !this.hass) return;
-    const { cond, night, nf, wind, sun } = this._ctx();
+    const { cond, night, nf, wind, sun, moonPhase } = this._ctx();
     const key = `${cond}|${night}|${Math.round(wind / 15)}`;
     const first = this._sceneKey === null || this._sceneKey === undefined;
     if (key !== this._sceneKey) {
       this._sceneKey = key;
       this._fx.setScene(buildScene(cond, night, wind));
     }
-    if (this._fx.sky) this._fx.setSky(skyParams(cond, nf, wind, sun), first);
+    if (this._fx.sky) this._fx.setSky(skyParams(cond, nf, wind, sun, moonPhase), first);
   }
 
   connectedCallback() {
