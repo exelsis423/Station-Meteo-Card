@@ -292,8 +292,11 @@ class SkyGL {
     gl.uniform1f(u.uSunVis, c.sunVis);
     gl.uniform1f(u.uMoonVis, c.moonVis);
     gl.uniform1f(u.uStars, c.stars);
-    gl.uniform2fv(u.uSun, toP(c.sun[0], 55 + (1 - c.sun[1]) * 175));
-    gl.uniform2fv(u.uMoon, toP(c.moon[0], 85));
+    // cartes basses : soleil et lune restent dans le cadre (inchangé sur une grande carte)
+    const sTop = Math.min(55, H * 0.3);
+    const sSpan = Math.min(175, Math.max(20, H - sTop - 25));
+    gl.uniform2fv(u.uSun, toP(c.sun[0], sTop + (1 - c.sun[1]) * sSpan));
+    gl.uniform2fv(u.uMoon, toP(c.moon[0], Math.min(85, H * 0.45)));
     gl.uniform2fv(u.uMoonL, c.moonL);
     // cartes basses (< 520 px) : nuages aplatis en hauteur pour qu'on en voie autant que sur une grande carte
     const ck = isNum(this.cloudK) && this.cloudK > 0 ? this.cloudK : clamp(520 / H, 1, 4);
@@ -1708,7 +1711,7 @@ class BandeauCard extends MeteoBase {
 
     .row.infos {
       position: relative;
-      grid-template-columns: 1fr 1fr 1fr;
+      grid-template-columns: 3fr 2fr;
       align-items: center;
     }
 
@@ -1719,32 +1722,7 @@ class BandeauCard extends MeteoBase {
       text-align: center;
     }
 
-    .icon-small {
-      text-align: center;
-      line-height: 1;
-    }
-
-    .icon-small ha-icon {
-      --mdc-icon-size: 34px;
-      color: gold;
-    }
   `;
-
-  getMoonIcon(state) {
-    const map = {
-      "new_moon": "mdi:moon-new",
-      "waxing_crescent": "mdi:moon-waxing-crescent",
-      "first_quarter": "mdi:moon-first-quarter",
-      "waxing_gibbous": "mdi:moon-waxing-gibbous",
-      "full_moon": "mdi:moon-full",
-      "waning_gibbous": "mdi:moon-waning-gibbous",
-      "last_quarter": "mdi:moon-last-quarter",
-      "waning_crescent": "mdi:moon-waning-crescent"
-    };
-    return map[state] || "mdi:moon";
-  }
-
-
 
   render() {
 
@@ -1787,11 +1765,6 @@ class BandeauCard extends MeteoBase {
               <div>
                 ${this.getState(c.date)}
               </div>
-            </div>
-
-            <!-- LUNE -->
-            <div class="icon-small">
-              <ha-icon icon="${this.getMoonIcon(this.hass.states[c.moon]?.state)}"></ha-icon>
             </div>
 
             <!-- EPHEMERIDE -->
