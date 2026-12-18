@@ -842,11 +842,10 @@ class MeteoBase extends LitElement {
   }
 
   // phase lunaire : 0 = nouvelle lune, 0.25 = premier quartier, 0.5 = pleine lune, 0.75 = dernier quartier
+  // toujours calculée d'après la date : même rendu sur les deux cartes, quelle que soit leur config
   _moonPhase() {
     const c = this.config || {};
-    const st = c.moon ? this.hass?.states?.[c.moon]?.state : null;
-    const map = { new_moon: 0, waxing_crescent: 0.125, first_quarter: 0.25, waxing_gibbous: 0.375, full_moon: 0.5, waning_gibbous: 0.625, last_quarter: 0.75, waning_crescent: 0.875 };
-    if (st in map) return map[st];
+    if (isNum(c.force_moon_phase)) return ((c.force_moon_phase % 1) + 1) % 1; // pour tester (0 à 1)
     const days = Date.now() / 86400000 + 2440587.5 - 2451550.1; // jours depuis la nouvelle lune du 6 janvier 2000
     return (((days / 29.530588853) % 1) + 1) % 1;
   }
