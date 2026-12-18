@@ -38,6 +38,7 @@ uniform float uStars;
 uniform vec2 uSun;
 uniform vec2 uMoon;
 uniform vec2 uMoonL;
+uniform vec2 uCloudK;
 uniform float uFlash;
 uniform vec2 uFlashPos;
 
@@ -107,18 +108,20 @@ void main() {
   col = mix(col, vec3(1.0, 0.87, 0.25), sDisk * uSunVis);                                   // disque jaune franc
 
   float t = uTime;
-  vec2 cp = p * vec2(1.3, 2.1);
+  vec2 cs = vec2(1.3, 2.1) * uCloudK; // échelle des nuages (aplatis en hauteur sur les cartes basses)
+  vec2 cp = p * cs;
+  vec2 dv = vec2(uDrift * uCloudK.x, 0.0);
   float cov = clamp(uCover * (0.8 + 0.3 * uv.y), 0.0, 1.0);
   float th = mix(0.86, 0.1, cov);
-  float nFar = cloudN(cp * 1.6 + vec2(uDrift * 0.55, 7.0), t);
+  float nFar = cloudN(cp * 1.6 + dv * 0.55 + vec2(0.0, 7.0), t);
   float thF = mix(0.86, 0.1, cov * 0.92);
   float dFar = smoothstep(thF, thF + 0.3, nFar);
-  vec2 np = cp + vec2(uDrift, 0.0);
+  vec2 np = cp + dv;
   float nNear = cloudN(np, t * 1.3);
   float dNear = smoothstep(th, th + 0.28, nNear);
   vec2 lp = (uSunVis > uMoonVis) ? sp : mp;
   vec2 toL = normalize(lp - p + vec2(0.0001)) * 0.05;
-  float nL = cloudN(np + toL * vec2(1.3, 2.1), t * 1.3);
+  float nL = cloudN(np + toL * cs, t * 1.3);
   float dLight = smoothstep(th, th + 0.28, nL);
   float sh = clamp(0.32 + (nL - nNear) * 4.5 + uDark * 0.45 + (1.0 - uv.y) * 0.15 * uDark, 0.0, 1.0);
 
@@ -237,7 +240,7 @@ class SkyGL {
     gl.enableVertexAttribArray(loc);
     gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
     this.u = {};
-    ['uRes', 'uUnit', 'uTime', 'uDrift', 'uSkyTop', 'uSkyBot', 'uLit', 'uShadow', 'uFogCol', 'uCover', 'uDark', 'uFog', 'uSunVis', 'uMoonVis', 'uStars', 'uSun', 'uMoon', 'uMoonL', 'uFlash', 'uFlashPos'].forEach(
+    ['uRes', 'uUnit', 'uTime', 'uDrift', 'uSkyTop', 'uSkyBot', 'uLit', 'uShadow', 'uFogCol', 'uCover', 'uDark', 'uFog', 'uSunVis', 'uMoonVis', 'uStars', 'uSun', 'uMoon', 'uMoonL', 'uCloudK', 'uFlash', 'uFlashPos'].forEach(
       (n) => (this.u[n] = gl.getUniformLocation(pr, n)),
     );
     if (this.w) this.resize(this.w, this.h, this.scale);
@@ -292,6 +295,9 @@ class SkyGL {
     gl.uniform2fv(u.uSun, toP(c.sun[0], 55 + (1 - c.sun[1]) * 175));
     gl.uniform2fv(u.uMoon, toP(c.moon[0], 85));
     gl.uniform2fv(u.uMoonL, c.moonL);
+    // cartes basses (< 520 px) : nuages aplatis en hauteur pour qu'on en voie autant que sur une grande carte
+    const ck = isNum(this.cloudK) && this.cloudK > 0 ? this.cloudK : clamp(520 / H, 1, 4);
+    gl.uniform2f(u.uCloudK, 1, ck);
     gl.uniform1f(u.uFlash, this.flash);
     gl.uniform2fv(u.uFlashPos, toP(this.flashPos[0], this.flashPos[1]));
     gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -911,7 +917,10 @@ class MeteoBase extends LitElement {
       this._sceneKey = key;
       this._fx.setScene(buildScene(cond, night, wind));
     }
-    if (this._fx.sky) this._fx.setSky(skyParams(cond, nf, wind, sun, moonPhase), first);
+    if (this._fx.sky) {
+      this._fx.sky.cloudK = this.config?.cloud_scale; // facultatif : 1 = désactive l'adaptation à la hauteur
+      this._fx.setSky(skyParams(cond, nf, wind, sun, moonPhase), first);
+    }
   }
 
   connectedCallback() {
