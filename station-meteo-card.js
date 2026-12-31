@@ -798,6 +798,33 @@ class WeatherFx {
 
 
 /* ================================================================== */
+/* Vignette radar : mosaïque de tuiles centrée sur la maison           */
+/* ================================================================== */
+
+const RADAR_VIEW = 160; // px de carte affichés (réduits ensuite à la taille de la vignette)
+
+// tuiles (256 px, projection Web Mercator) à superposer pour couvrir RADAR_VIEW px autour de lat/lon
+function radarMosaic(lat, lon, zoom) {
+  const T = 256;
+  const V = RADAR_VIEW;
+  const n = 2 ** zoom;
+  const world = n * T;
+  const latR = (clamp(lat, -85, 85) * Math.PI) / 180;
+  const cx = ((lon + 180) / 360) * world;
+  const cy = ((1 - Math.log(Math.tan(latR) + 1 / Math.cos(latR)) / Math.PI) / 2) * world;
+  const x0 = cx - V / 2;
+  const y0 = cy - V / 2;
+  const tiles = [];
+  for (let ty = Math.floor(y0 / T); ty <= Math.floor((y0 + V) / T); ty++) {
+    if (ty < 0 || ty >= n) continue;
+    for (let tx = Math.floor(x0 / T); tx <= Math.floor((x0 + V) / T); tx++) {
+      tiles.push({ x: ((tx % n) + n) % n, y: ty, left: tx * T - x0, top: ty * T - y0 });
+    }
+  }
+  return { tiles, size: V };
+}
+
+/* ================================================================== */
 /* Base commune aux deux cartes                                        */
 /* ================================================================== */
 
@@ -994,16 +1021,21 @@ class MeteoBase extends LitElement {
     return map[state] || "C";
   }
 
-  handleTapAction(actionConfig) {
+  // Actions au clic (comme les tap_action de HA) :
+  //   more-info, navigate, url, toggle, perform-action (service), fire-dom-event (pop-up browser_mod...), none
+  // defaultEntity : entité utilisée quand l'action n'en précise pas
+  handleTapAction(actionConfig, defaultEntity) {
     if (!actionConfig) return;
 
     const action = typeof actionConfig === 'string' ? { action: "more-info", entity: actionConfig } : actionConfig;
+    const entityId = action.entity || action.entity_id || defaultEntity;
 
     switch (action.action) {
-      case "more-info":
-        const entityId = action.entity || action.entity_id;
-        if (!entityId) return;
+      case "none":
+        break;
 
+      case "more-info":
+        if (!entityId) return;
         this.dispatchEvent(new CustomEvent("hass-more-info", {
           detail: { entityId: entityId },
           bubbles: true,
@@ -1018,13 +1050,31 @@ class MeteoBase extends LitElement {
         }
         break;
 
+      case "url":
+        if (action.url_path) window.open(action.url_path, action.new_tab === false ? "_self" : "_blank");
+        break;
+
+      case "toggle":
+        if (entityId) this.hass.callService("homeassistant", "toggle", { entity_id: entityId });
+        break;
+
+      case "fire-dom-event":
+        // utilisé par browser_mod pour ouvrir un pop-up : voir "browser_mod:" dans la config de l'action
+        this.dispatchEvent(new CustomEvent("ll-custom", {
+          detail: action,
+          bubbles: true,
+          composed: true
+        }));
+        break;
+
       case "call-service":
-      case "perform-action":
-        const serviceName = action.service || action.action;
+      case "perform-action": {
+        const serviceName = action.perform_action || action.service;
         if (!serviceName) return;
         const [domain, service] = serviceName.split(".");
-        this.hass.callService(domain, service, action.service_data || action.data || {});
+        this.hass.callService(domain, service, action.data || action.service_data || {}, action.target);
         break;
+      }
     }
   }
 }
@@ -1036,6 +1086,92 @@ class MeteoBase extends LitElement {
 class StationMeteoCard extends MeteoBase {
 
   static defaults = { fps: 30, quality: 'medium' };
+
+  static properties = {
+    _radar: { state: true },
+  };
+
+  /* ---------- Vignette radar (RainViewer) ---------- */
+
+  setConfig(config) {
+    super.setConfig(config);
+    if (this.isConnected) this._radarRestart();
+  }
+
+  connectedCallback() {
+    super.connectedCallback();
+    this._radarRestart();
+  }
+
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    this._radarStop();
+  }
+
+  _radarStop() {
+    clearInterval(this._radarTimer);
+    clearTimeout(this._radarRetry);
+    this._radarTimer = null;
+  }
+
+  _radarRestart() {
+    this._radarStop();
+    if (!this.config || this.config.radar_image === false) return;
+    this._radarLoad();
+    const m = this.config.radar_refresh_minutes;
+    this._radarTimer = setInterval(() => this._radarLoad(), (isNum(m) && m > 0 ? m : 10) * 60000);
+  }
+
+  // dernière image radar disponible (RainViewer : images passées, une toutes les 10 min)
+  async _radarLoad() {
+    try {
+      const r = await fetch('https://api.rainviewer.com/public/weather-maps.json', { cache: 'no-store' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const j = await r.json();
+      const past = j?.radar?.past;
+      if (!past?.length) throw new Error('aucune image radar');
+      const last = past[past.length - 1];
+      this._radar = { host: j.host || 'https://tilecache.rainviewer.com', path: last.path, time: last.time };
+    } catch (e) {
+      console.warn('station-meteo-card: radar indisponible :', e);
+      if (!this._radar?.path) {
+        // pas encore d'image : on réessaie dans 1 min (sinon on garde simplement la dernière image connue)
+        this._radar = { error: String(e) };
+        clearTimeout(this._radarRetry);
+        this._radarRetry = setTimeout(() => this._radarLoad(), 60000);
+      }
+    }
+  }
+
+  _renderRadar(c) {
+    const r = this._radar;
+    const lat = isNum(c.radar_lat) ? c.radar_lat : this.hass?.config?.latitude;
+    const lon = isNum(c.radar_lon) ? c.radar_lon : this.hass?.config?.longitude;
+    const action = () => this.handleTapAction(c.radar_action);
+    if (c.radar_image === false || !r?.path || !isNum(lat) || !isNum(lon)) {
+      return html`
+        <div class="mini-icon" @click=${action}>
+          <ha-icon icon="mdi:radar"></ha-icon>
+        </div>`;
+    }
+    const z = clamp(Math.round(isNum(c.radar_zoom) ? c.radar_zoom : 6), 3, 7); // le radar gratuit s'arrête au zoom 7
+    const { tiles, size } = radarMosaic(lat, lon, z);
+    const base = c.radar_basemap || 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+    const at = r.time ? new Date(r.time * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+    return html`
+      <div class="radar-group" title="Radar RainViewer${at ? ' de ' + at : ''} · fond © OpenStreetMap" @click=${action}>
+        <div class="radar-thumb">
+          <div class="radar-map" style="width:${size}px;height:${size}px;transform:scale(${64 / size})">
+            ${tiles.map((t) => html`
+              <img class="rb" alt="" draggable="false" style="left:${t.left}px;top:${t.top}px"
+                   src="${base.replace('{z}', z).replace('{x}', t.x).replace('{y}', t.y)}">
+              <img class="rr" alt="" draggable="false" style="left:${t.left}px;top:${t.top}px"
+                   src="${r.host}${r.path}/256/${z}/${t.x}/${t.y}/2/1_1.png">`)}
+            <div class="radar-dot" style="left:${size / 2 - 5}px;top:${size / 2 - 5}px"></div>
+          </div>
+        </div>
+      </div>`;
+  }
 
   static styles = css`
     ha-card {
@@ -1333,6 +1469,49 @@ class StationMeteoCard extends MeteoBase {
       margin: auto;
     }
 
+    /* ===== VIGNETTE RADAR ===== */
+    .radar-group {
+      width: 64px;
+      height: 64px;
+      flex: none;
+      cursor: pointer;
+    }
+    .radar-thumb {
+      position: relative;
+      width: 64px;
+      height: 64px;
+      border-radius: 50%;
+      overflow: hidden;
+      background: #cfdbe6;
+      box-shadow: 0 0 5px rgba(0,0,0,0.3);
+    }
+    .radar-map {
+      position: absolute;
+      left: 0;
+      top: 0;
+      transform-origin: 0 0;
+    }
+    .radar-map img {
+      position: absolute;
+      width: 256px;
+      height: 256px;
+      max-width: none;
+      user-select: none;
+    }
+    .radar-map img.rb { filter: grayscale(0.6) brightness(1.05); }
+    .radar-map img.rr { opacity: 0.9; }
+    .screen.dark .radar-map img.rb { filter: grayscale(1) invert(0.9) brightness(0.8); }
+    .radar-dot {
+      position: absolute;
+      width: 10px;
+      height: 10px;
+      box-sizing: border-box;
+      border-radius: 50%;
+      background: #e74c3c;
+      border: 2px solid #fff;
+      box-shadow: 0 0 3px rgba(0,0,0,0.5);
+    }
+
   `;
 
   getVigilanceColor(entityId) {
@@ -1432,7 +1611,7 @@ class StationMeteoCard extends MeteoBase {
           <div class="top">
             <div class="icon"
                 style="cursor:pointer"
-                @click=${() => this.handleTapAction(c.weather_action || { action: "more-info", entity: c.weather })}>
+                @click=${() => this.handleTapAction(c.weather_action || { action: "more-info", entity: c.weather }, c.weather)}>
               ${this.getWeatherIcon(this.hass.states[c.weather]?.state)}
             </div>
           </div>
@@ -1441,7 +1620,7 @@ class StationMeteoCard extends MeteoBase {
           <div class="big ${this.getTempClass(temp)}"
                data-bg="${this.getTempFont(temp)}"
                style="cursor:pointer"
-               @click=${() => this.handleTapAction(c.temperature_action || { action: "more-info", entity: c.temperature })}>
+               @click=${() => this.handleTapAction(c.temperature_action || { action: "more-info", entity: c.temperature }, c.temperature)}>
 
             <span>${temp}°</span>
           </div>
@@ -1473,9 +1652,7 @@ class StationMeteoCard extends MeteoBase {
               <div>${max}°</div>
             </div>
 
-            <div class="mini-icon" @click=${() => this.handleTapAction(c.radar_action)}>
-              <ha-icon icon="mdi:radar"></ha-icon>
-            </div>
+            ${this._renderRadar(c)}
           </div>
 
           <!-- ROW -->
@@ -1785,7 +1962,7 @@ class BandeauCard extends MeteoBase {
             <div class="big ${this.getTempClass(temp)}"
                  data-bg="${this.getTempFont(temp)}"
                  style="cursor:pointer"
-                 @click=${() => this.handleTapAction(c.temperature_action || { action: "more-info", entity: c.temperature })}>
+                 @click=${() => this.handleTapAction(c.temperature_action || { action: "more-info", entity: c.temperature }, c.temperature)}>
 
               <span>${temp}°</span>
             </div>
@@ -1793,7 +1970,7 @@ class BandeauCard extends MeteoBase {
             <!-- ICON -->
             <div class="icon"
                 style="cursor:pointer"
-                @click=${() => this.handleTapAction(c.weather_action || { action: "more-info", entity: c.weather })}>
+                @click=${() => this.handleTapAction(c.weather_action || { action: "more-info", entity: c.weather }, c.weather)}>
               ${this.getWeatherIcon(this.hass.states[c.weather]?.state)}
             </div>
 
