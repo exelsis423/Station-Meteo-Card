@@ -1482,7 +1482,7 @@ class StationMeteoCard extends MeteoBase {
       height: 64px;
       border-radius: 50%;
       overflow: hidden;
-      background: #cfdbe6;
+      background: #f2efe9; /* couleur du fond OSM, le temps que les tuiles chargent */
       box-shadow: 0 0 5px rgba(0,0,0,0.3);
     }
     .radar-map {
@@ -1498,9 +1498,7 @@ class StationMeteoCard extends MeteoBase {
       max-width: none;
       user-select: none;
     }
-    .radar-map img.rb { filter: grayscale(0.6) brightness(1.05); }
     .radar-map img.rr { opacity: 0.9; }
-    .screen.dark .radar-map img.rb { filter: grayscale(1) invert(0.9) brightness(0.8); }
     .radar-dot {
       position: absolute;
       width: 10px;
