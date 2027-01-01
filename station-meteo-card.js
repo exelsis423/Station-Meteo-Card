@@ -1163,7 +1163,7 @@ class StationMeteoCard extends MeteoBase {
         <div class="radar-thumb">
           <div class="radar-map" style="width:${size}px;height:${size}px;transform:scale(${64 / size})">
             ${tiles.map((t) => html`
-              <img class="rb" alt="" draggable="false" style="left:${t.left}px;top:${t.top}px"
+              <img class="rb" alt="" draggable="false" referrerpolicy="origin" style="left:${t.left}px;top:${t.top}px"
                    src="${base.replace('{z}', z).replace('{x}', t.x).replace('{y}', t.y)}">
               <img class="rr" alt="" draggable="false" style="left:${t.left}px;top:${t.top}px"
                    src="${r.host}${r.path}/256/${z}/${t.x}/${t.y}/2/1_1.png">`)}
