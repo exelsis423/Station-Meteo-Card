@@ -1732,7 +1732,7 @@ class BandeauCard extends MeteoBase {
 
     .screen {
       position: relative;
-      max-width: 500px;
+      max-width: none; /* pleine largeur ; option max_width dans la config pour limiter */
       margin: 0 auto;
       padding: 5px;
       border-radius: 20px;
@@ -1910,7 +1910,7 @@ class BandeauCard extends MeteoBase {
 
     return html`
       <ha-card>
-        <div class="screen ${dark ? 'dark' : ''}">
+        <div class="screen ${dark ? 'dark' : ''}" style="${c.max_width ? 'max-width:' + c.max_width : ''}">
 
           <!-- FOND ANIMÉ -->
           <div class="bg">
